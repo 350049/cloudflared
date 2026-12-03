@@ -34,6 +34,11 @@ jobs:
               || CF_VERSION="2026.11.0"
             echo "cloudflared=$CF_VERSION" >> "$GITHUB_OUTPUT"
             echo "Cloudflared: $CF_VERSION"
+            TTYD_VERSION=$(get_latest_version \
+              "https://github.com/tsl0922/ttyd/releases/latest") \
+              || TTYD_VERSION="1.7.7"
+            echo "ttyd=$TTYD_VERSION" >> "$GITHUB_OUTPUT"
+            echo "ttyd: $TTYD_VERSION"
           else
             echo "WARNING: TUNNEL_TOKEN is empty. Skipping Cloudflared."
           fi
@@ -71,6 +76,14 @@ jobs:
           path: ~/xray-core/bin
           key: xray-core-${{ steps.versions.outputs.xray }}
 
+      - name: Restore ttyd cache
+        id: cache_ttyd
+        if: steps.versions.outputs.ttyd != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/ttyd
+          key: ttyd-${{ steps.versions.outputs.ttyd }}
+
       - name: Download Xray-core
         if: steps.versions.outputs.xray != '' && steps.cache_xray.outputs.cache-hit != 'true'
         shell: bash
@@ -96,6 +109,52 @@ jobs:
         with:
           path: ~/xray-core/bin
           key: xray-core-${{ steps.versions.outputs.xray }}
+
+      - name: Download cloudflared
+        if: steps.versions.outputs.cloudflared != '' && steps.cache_cloudflared.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          CF_BIN="$HOME/cloudflared/cloudflared"
+          mkdir -p "$HOME/cloudflared"
+          if [ ! -x "$CF_BIN" ]; then
+            VERSION="${{ steps.versions.outputs.cloudflared }}"
+            curl -fsSL --retry 3 \
+              "https://github.com/cloudflare/cloudflared/releases/download/${VERSION}/cloudflared-linux-amd64" \
+              -o "$CF_BIN"
+            chmod +x "$CF_BIN"
+          fi
+          "$CF_BIN" --version
+
+      - name: Save cloudflared cache
+        if: steps.versions.outputs.cloudflared != '' && steps.cache_cloudflared.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/cloudflared
+          key: cloudflared-${{ steps.versions.outputs.cloudflared }}
+
+      - name: Download ttyd
+        if: steps.versions.outputs.ttyd != '' && steps.cache_ttyd.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          TTYD_BIN="$HOME/ttyd/ttyd"
+          VERSION="${{ steps.versions.outputs.ttyd }}"
+          mkdir -p "$HOME/ttyd"
+          if [ ! -x "$TTYD_BIN" ]; then
+            curl -fsSL --retry 3 \
+              "https://github.com/tsl0922/ttyd/releases/download/${VERSION}/ttyd.x86_64" \
+              -o "$TTYD_BIN"
+            chmod +x "$TTYD_BIN"
+          fi
+          "$TTYD_BIN" --version
+
+      - name: Save ttyd cache
+        if: steps.versions.outputs.ttyd != '' && steps.cache_ttyd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/ttyd
+          key: ttyd-${{ steps.versions.outputs.ttyd }}
 
       - name: Configure & Start Xray-core
         shell: bash
@@ -145,28 +204,39 @@ jobs:
             fi
           fi
 
-      - name: Download cloudflared
-        if: steps.versions.outputs.cloudflared != '' && steps.cache_cloudflared.outputs.cache-hit != 'true'
+      - name: Configure & Start ttyd
         shell: bash
         run: |
           set -Eeuo pipefail
-          CF_BIN="$HOME/cloudflared/cloudflared"
-          mkdir -p "$HOME/cloudflared"
-          if [ ! -x "$CF_BIN" ]; then
-            VERSION="${{ steps.versions.outputs.cloudflared }}"
-            curl -fsSL --retry 3 \
-              "https://github.com/cloudflare/cloudflared/releases/download/${VERSION}/cloudflared-linux-amd64" \
-              -o "$CF_BIN"
-            chmod +x "$CF_BIN"
+          if [ -z "${{ steps.versions.outputs.ttyd }}" ]; then
+            echo "ttyd unavailable. Skipping."
+          else
+            TTYD_BIN="$HOME/ttyd/ttyd"
+            sudo tee /etc/systemd/system/ttyd.service > /dev/null <<EOF
+          [Unit]
+          Description=TTYD
+          After=syslog.target
+          After=network.target
+          [Service]
+          Type=simple
+          ExecStart=$TTYD_BIN --interface lo --port 7681 --writable /bin/bash
+          Restart=always
+          RestartSec=5
+          User=root
+          Group=root
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+            sudo chmod 600 /etc/systemd/system/ttyd.service
+            sudo systemctl daemon-reload
+            if ! sudo systemctl start ttyd || \
+              ! sudo systemctl is-active --quiet ttyd; then
+              echo "WARNING: ttyd failed to start."
+              sudo journalctl -u ttyd -n 30 --no-pager
+            else
+              echo "ttyd started successfully."
+            fi
           fi
-          "$CF_BIN" --version
-
-      - name: Save cloudflared cache
-        if: steps.versions.outputs.cloudflared != '' && steps.cache_cloudflared.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/cloudflared
-          key: cloudflared-${{ steps.versions.outputs.cloudflared }}
 
       - name: Configure & Start cloudflared
         shell: bash
