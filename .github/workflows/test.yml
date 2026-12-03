@@ -197,6 +197,8 @@ jobs:
                 if ! sudo systemctl is-active --quiet xray; then
                   echo "WARNING: Xray-core failed to start."
                   sudo journalctl -u xray -n 30 --no-pager
+                else
+                  echo "Xray-core started successfully."
                 fi
               fi
             else
