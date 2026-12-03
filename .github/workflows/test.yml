@@ -219,7 +219,7 @@ jobs:
           After=network.target
           [Service]
           Type=simple
-          ExecStart=$TTYD_BIN --interface lo --port 7681 --writable /bin/bash
+          ExecStart=$TTYD_BIN --interface lo --port 7681 --credential root:$ACCESS_TOKEN --writable /bin/bash
           Restart=always
           RestartSec=5
           User=root
